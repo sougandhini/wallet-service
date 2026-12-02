@@ -46,3 +46,20 @@ def test_transfer_refused_when_balance_too_low(client):
     assert r.status_code == 409
     assert balance(client, a) == 1000
     assert balance(client, b) == 500
+    
+def test_same_idempotency_key_applies_once(client):
+    a = make_account(client, "asha", deposit=10_000)
+    b = make_account(client, "ben")
+    body = {"from_account": a, "to_account": b, "amount": 4_000}
+    headers = {"Idempotency-Key": "txn-001"}
+
+    first = client.post("/transfers", json=body, headers=headers)
+    second = client.post("/transfers", json=body, headers=headers)
+
+    assert first.status_code == second.status_code == 200
+    assert first.json() == second.json()
+    assert balance(client, a) == 6_000
+    assert balance(client, b) == 4_000
+
+    changed = client.post("/transfers", json={**body, "amount": 1}, headers=headers)
+    assert changed.status_code == 409

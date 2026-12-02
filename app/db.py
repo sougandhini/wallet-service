@@ -15,6 +15,11 @@ SCHEMA = """
             transfer_id TEXT,
             created_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
+        CREATE TABLE IF NOT EXISTS idempotency_keys (
+        key          TEXT PRIMARY KEY,
+        request_hash TEXT NOT NULL,
+        response     TEXT NOT NULL
+        );
             """
 
 def connect() -> sqlite3.Connection:
@@ -32,3 +37,4 @@ def init_db() -> None:
         conn.executescript(SCHEMA)
     finally:
         conn.close()
+        

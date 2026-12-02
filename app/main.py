@@ -54,8 +54,14 @@ def create_account(body: AccountIn, conn=Depends(get_conn)):
 
 
 @app.post("/accounts/{account_id}/deposits")
-def deposit(account_id: int, body: DepositIn, conn=Depends(get_conn)):
-    return service.deposit(conn, account_id, body.amount)
+def deposit(
+    account_id: int,
+    body: DepositIn,
+    idempotency_key: str | None = Header(default=None),
+    conn=Depends(get_conn),
+):
+    return service.deposit(conn, account_id, body.amount, idempotency_key)
+
 
 
 @app.get("/accounts/{account_id}")
@@ -64,10 +70,16 @@ def read_account(account_id: int, conn=Depends(get_conn)):
 
 
 @app.post("/transfers")
-def transfer(body: TransferIn, conn=Depends(get_conn)):
-    return service.transfer(conn, body.from_account, body.to_account, body.amount)
-
-
+def transfer(
+    body: TransferIn,
+    idempotency_key: str | None = Header(default=None),
+    conn=Depends(get_conn),
+):
+    return service.transfer(
+        conn, body.from_account, body.to_account, body.amount, idempotency_key
+    )
+    
+    
 @app.exception_handler(service.NotFound)
 async def not_found(_, exc):
     return JSONResponse(status_code=404, content={"detail": "account not found"})
@@ -79,3 +91,11 @@ async def insufficient(_, exc):
 @app.exception_handler(service.InvalidRequest)
 async def invalid(_, exc):
     return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
+@app.exception_handler(service.IdempotencyConflict)
+async def idem_conflict(_, exc):
+    return JSONResponse(
+        status_code=409,
+        content={"detail": "Idempotency-Key reused with a different request"},
+    )

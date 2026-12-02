@@ -1,5 +1,7 @@
 import uuid
 from contextlib import contextmanager
+import hashlib
+import json
 
 class NotFound(Exception):
     pass
@@ -11,6 +13,33 @@ class InsufficientFunds(Exception):
 
 class InvalidRequest(Exception):
     pass
+
+class IdempotencyConflict(Exception):
+    pass
+
+
+def _hash(*parts) -> str:
+    return hashlib.sha256(":".join(map(str, parts)).encode()).hexdigest()
+
+def _replay(conn, key, request_hash):
+    """Return the saved response if this key was already used, else None."""
+    if not key:
+        return None
+    row = conn.execute(
+        "SELECT request_hash, response FROM idempotency_keys WHERE key = ?", (key,)
+    ).fetchone()
+    if row is None:
+        return None
+    if row["request_hash"] != request_hash:
+        raise IdempotencyConflict(key)
+    return json.loads(row["response"])
+
+def _remember(conn, key, request_hash, response):
+    if key:
+        conn.execute(
+            "INSERT INTO idempotency_keys (key, request_hash, response) VALUES (?, ?, ?)",
+            (key, request_hash, json.dumps(response)),
+        )
 
 @contextmanager
 def transaction(conn):
@@ -37,8 +66,13 @@ def get_account(conn, account_id: int) -> dict:
         raise NotFound(account_id)
     return dict(row)
 
-def deposit(conn, account_id: int, amount: int) -> dict:
+def deposit(conn, account_id: int, amount: int, idempotency_key=None) -> dict:
+    request_hash = _hash("deposit", account_id, amount)
+
     with transaction(conn):
+        replay = _replay(conn, idempotency_key, request_hash)
+        if replay is not None:
+            return replay
         cur = conn.execute(
             "UPDATE accounts SET balance = balance + ? WHERE id = ?",
             (amount, account_id),
@@ -49,12 +83,18 @@ def deposit(conn, account_id: int, amount: int) -> dict:
             "INSERT INTO ledger (account_id, kind, amount) VALUES (?, 'DEPOSIT', ?)",
             (account_id, amount),
         )
-    return get_account(conn, account_id)
+        result = get_account(conn, account_id)
+        _remember(conn, idempotency_key, request_hash, result)
+    return result
 
-def transfer(conn, from_id: int, to_id: int, amount: int) -> dict:
+def transfer(conn, from_id: int, to_id: int, amount: int, idempotency_key=None) -> dict:
     if from_id == to_id:
         raise InvalidRequest("cannot transfer to the same account")
+    request_hash = _hash("transfer", from_id, to_id, amount)
     with transaction(conn):
+        replay = _replay(conn, idempotency_key, request_hash)
+        if replay is not None:
+            return replay
         src = get_account(conn, from_id)
         dst = get_account(conn, to_id)
         if src["balance"] < amount:
@@ -76,11 +116,12 @@ def transfer(conn, from_id: int, to_id: int, amount: int) -> dict:
             "VALUES (?, 'TRANSFER_IN', ?, ?)",
             (to_id, amount, tid),
         )
-    return {
-        "from_account": from_id,
-        "to_account": to_id,
-        "amount": amount,
-        "from_balance": src["balance"] - amount,
-        "to_balance": dst["balance"] + amount,
-    }
-    
+        result = {
+            "from_account": from_id,
+            "to_account": to_id,
+            "amount": amount,
+            "from_balance": src["balance"] - amount,
+            "to_balance": dst["balance"] + amount,
+        }
+        _remember(conn, idempotency_key, request_hash, result)
+    return result

@@ -4,7 +4,7 @@ from app import main
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
-    monkeypatch.setenv("WALLET_DB", str(tmp_path / "test.db"))
+    monkeypatch.setenv("WALLET_DATABASE", str(tmp_path / "test.db"))
     from app.main import app
 
     with TestClient(app) as c:
@@ -55,6 +55,8 @@ def test_same_idempotency_key_applies_once(client):
 
     first = client.post("/transfers", json=body, headers=headers)
     second = client.post("/transfers", json=body, headers=headers)
+    
+    assert first.status_code == 200, first.json()
 
     assert first.status_code == second.status_code == 200
     assert first.json() == second.json()
